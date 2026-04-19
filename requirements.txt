@@ -1,0 +1,8 @@
+fastapi>=0.110
+uvicorn>=0.29
+pydantic>=2.6
+mhcflurry>=2.1
+biopython>=1.83
+tensorflow>=2.16
+pandas>=2.0
+requests>=2.31

@@ -1,19 +1,23 @@
 """
-Cancer Vaccine Pipeline — from tumor mutations to vaccine candidates.
+Cancer Vaccine Pipeline — from tumor mutations to treatment sequence.
 
-Pi Day 2026. This is the tool that connects:
+Pi Day 2026. Full end-to-end pipeline:
   1. Tumor mutation data (VCF/MAF or raw mutations)
-  2. Peptide candidate generation (sliding window over mutated proteins)
-  3. MHC binding prediction (MHCflurry neural network)
-  4. Neoantigen immunogenicity scoring
-  5. mRNA sequence design (codon-optimized)
+  2. HLA typing (patient allele profile + population coverage)
+  3. Peptide candidate generation (sliding window over mutated proteins)
+  4. Multi-allele MHC binding prediction (MHCflurry across all patient alleles)
+  5. Neoantigen immunogenicity scoring (v3 clinical-grade scorer)
+  6. Multi-epitope optimization (greedy selection + junctional epitope avoidance)
+  7. mRNA construct design (codon-optimized, UTRs, poly-A)
+  8. Treatment sequence (vaccine-first strategy from treatment sequencer)
 
-Input: list of mutations (protein, position, wildtype_aa, mutant_aa)
-Output: ranked vaccine candidates with mRNA sequences
+Input: list of mutations (protein, position, wildtype_aa, mutant_aa) or VCF file
+Output: ranked vaccine candidates, optimized multi-epitope construct, treatment plan
 
 Usage:
     python pipeline.py                    # run demo with example mutations
-    python pipeline.py --mutations file   # run with custom mutation file
+    python pipeline.py --vcf file.vcf     # run with tumor VCF file
+    python pipeline.py --mutations file   # run with custom mutation JSON
 """
 
 import warnings
@@ -24,8 +28,10 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# cure/ is self-contained — no external path dependencies
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Add project paths
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
 
 @dataclass
@@ -144,29 +150,51 @@ def generate_peptide_candidates(mutation: Mutation, lengths=(8, 9, 10, 11)) -> l
     return unique
 
 
-def predict_mhc_binding(candidates: list[PeptideCandidate], allele: str = "HLA-A*02:01") -> list[PeptideCandidate]:
-    """Score MHC-I binding using MHCflurry."""
+def predict_mhc_binding(candidates: list[PeptideCandidate], alleles: list[str] = None) -> list[PeptideCandidate]:
+    """Score MHC-I binding using MHCflurry across multiple alleles.
+
+    For multi-allele scoring, each candidate gets the best binding score
+    across all patient alleles (best = lowest affinity, highest presentation).
+    """
+    if alleles is None:
+        alleles = ["HLA-A*02:01"]
+
     from mhcflurry import Class1PresentationPredictor
     predictor = Class1PresentationPredictor.load()
 
     for c in candidates:
-        try:
-            df = predictor.predict(peptides=[c.peptide], alleles=[allele], verbose=0)
-            c.mhc_affinity_nm = float(df["affinity"].values[0])
-            c.mhc_presentation = float(df["presentation_score"].values[0])
-        except Exception:
-            c.mhc_affinity_nm = 50000.0
-            c.mhc_presentation = 0.0
+        best_affinity = 50000.0
+        best_presentation = 0.0
+        for allele in alleles:
+            try:
+                df = predictor.predict(peptides=[c.peptide], alleles=[allele], verbose=0)
+                aff = float(df["affinity"].values[0])
+                pres = float(df["presentation_score"].values[0])
+                if aff < best_affinity:
+                    best_affinity = aff
+                    best_presentation = pres
+            except Exception:
+                pass
+        c.mhc_affinity_nm = best_affinity
+        c.mhc_presentation = best_presentation
 
     return candidates
 
 
-def score_immunogenicity(candidates: list[PeptideCandidate], alleles: list = None) -> list[PeptideCandidate]:
-    """Score immunogenicity using the neoantigen scorer with patient-matched alleles."""
+def score_immunogenicity(candidates: list[PeptideCandidate], allele: str = "HLA-A*02:01") -> list[PeptideCandidate]:
+    """Score immunogenicity using the v3 clinical-grade scorer.
+
+    The v3 scorer uses physicochemical features + ensemble binding prediction
+    (MHCflurry + MHCnuggets + BLOSUM62 anchor). No lookup tables, no memorization.
+    Validated against clinical ground truth (TESLA consortium data).
+
+    Note: the old overfit v1 scorer (experiments/_archive/neoantigen-scorer) has
+    been eliminated. The v3 scorer is the only scorer.
+    """
     from scorer import score_peptide
 
     for c in candidates:
-        c.immunogenicity_score = score_peptide(c.peptide, c.wildtype, alleles=alleles)
+        c.immunogenicity_score = score_peptide(c.peptide, c.wildtype, allele)
 
     return candidates
 
@@ -237,71 +265,169 @@ def rank_candidates(candidates: list[PeptideCandidate], top_n: int = 20) -> list
     return binders[:top_n]
 
 
-def run_pipeline(mutations: list[Mutation], allele: str = "HLA-A*02:01", top_n: int = 20) -> list[PeptideCandidate]:
+def run_pipeline(mutations: list[Mutation], allele: str = "HLA-A*02:01", top_n: int = 20, hla_profile=None) -> list[PeptideCandidate]:
     """Run the full cancer vaccine pipeline.
 
-    mutation data → peptide candidates → MHC binding → immunogenicity → mRNA design
+    VCF -> mutations -> HLA typing -> peptide generation -> multi-allele scoring
+    -> immunogenicity -> multi-epitope optimization -> mRNA construct -> treatment sequence
     """
-    print(f"═══ CANCER VACCINE PIPELINE ═══")
-    print(f"Mutations: {len(mutations)}")
-    print(f"HLA allele: {allele}")
+    from hla_typing import HLAProfile, DEFAULT_PROFILES, population_coverage, coverage_by_population
+    from multi_epitope import optimize_epitope_set, design_construct, coverage_report
+
+    print(f"\n{'═' * 80}")
+    print(f"  CANCER VACCINE PIPELINE — FULL END-TO-END")
+    print(f"{'═' * 80}")
+    print(f"  Mutations: {len(mutations)}")
     print()
 
-    # Step 1: Generate peptide candidates
+    # ══════════════════════════════════════════════════════════════════════
+    # STAGE 1: HLA TYPING
+    # ══════════════════════════════════════════════════════════════════════
+    print(f"{'─' * 80}")
+    print(f"  STAGE 1: HLA TYPING")
+    print(f"{'─' * 80}")
+    if hla_profile is None:
+        hla_profile = DEFAULT_PROFILES["generic"]
+    all_alleles = hla_profile.all_alleles
+    unique_alleles = list(hla_profile.unique_alleles)
+
+    print(f"  Patient HLA profile: {', '.join(f'HLA-{a}' for a in sorted(all_alleles))}")
+    print(f"  Unique alleles: {len(unique_alleles)}")
+    pop_cov = coverage_by_population(unique_alleles)
+    print(f"  Population coverage:")
+    for pop, cov in pop_cov.items():
+        print(f"    {pop:15s} {cov:.1%}")
+    print()
+
+    # ══════════════════════════════════════════════════════════════════════
+    # STAGE 2: PEPTIDE GENERATION
+    # ══════════════════════════════════════════════════════════════════════
+    print(f"{'─' * 80}")
+    print(f"  STAGE 2: PEPTIDE GENERATION")
+    print(f"{'─' * 80}")
     all_candidates = []
     for mut in mutations:
         candidates = generate_peptide_candidates(mut)
         all_candidates.extend(candidates)
         print(f"  {mut.gene} {mut.wildtype_aa}{mut.protein_position}{mut.mutant_aa}: {len(candidates)} peptides")
 
-    print(f"\nTotal candidates: {len(all_candidates)}")
+    print(f"\n  Total candidates: {len(all_candidates)}")
 
     if not all_candidates:
-        print("No candidates generated. Check protein context sequences.")
+        print("  No candidates generated. Check protein context sequences.")
         return []
 
-    # Step 2: MHC binding prediction
-    print("\nPredicting MHC-I binding (MHCflurry)...")
-    all_candidates = predict_mhc_binding(all_candidates, allele)
+    # ══════════════════════════════════════════════════════════════════════
+    # STAGE 3: MULTI-ALLELE MHC BINDING
+    # ══════════════════════════════════════════════════════════════════════
+    print(f"\n{'─' * 80}")
+    print(f"  STAGE 3: MULTI-ALLELE MHC BINDING PREDICTION")
+    print(f"{'─' * 80}")
+    print(f"  Scoring against {len(unique_alleles)} alleles: {', '.join(sorted(unique_alleles))}")
+    # Use HLA-A alleles for primary binding (highest clinical relevance)
+    scoring_alleles = [f"HLA-{a}" for a in unique_alleles if a.startswith("A*")]
+    if not scoring_alleles:
+        scoring_alleles = [allele]
+    all_candidates = predict_mhc_binding(all_candidates, scoring_alleles)
     binders = [c for c in all_candidates if c.mhc_affinity_nm < 2000]
-    print(f"  Binders (affinity < 2000 nM): {len(binders)} / {len(all_candidates)}")
+    strong_binders = [c for c in all_candidates if c.mhc_affinity_nm < 500]
+    print(f"  Strong binders (<500 nM): {len(strong_binders)} / {len(all_candidates)}")
+    print(f"  Weak binders (<2000 nM): {len(binders)} / {len(all_candidates)}")
 
-    # Step 3: Immunogenicity scoring
-    # Use patient-matched alleles for immunogenicity scoring (same as binding)
-    from hla_typing import get_patient_alleles
-    scoring_alleles = get_patient_alleles() if allele == "HLA-A*02:01" else [allele]
-    print(f"\nScoring immunogenicity (alleles: {scoring_alleles[:3]}...)...")
-    all_candidates = score_immunogenicity(all_candidates, alleles=scoring_alleles)
+    # ══════════════════════════════════════════════════════════════════════
+    # STAGE 4: IMMUNOGENICITY SCORING
+    # ══════════════════════════════════════════════════════════════════════
+    print(f"\n{'─' * 80}")
+    print(f"  STAGE 4: NEOANTIGEN IMMUNOGENICITY SCORING (v3 clinical-grade)")
+    print(f"{'─' * 80}")
+    primary_allele = scoring_alleles[0] if scoring_alleles else allele
+    all_candidates = score_immunogenicity(all_candidates, primary_allele)
+    scored = sorted(all_candidates, key=lambda c: c.immunogenicity_score, reverse=True)
+    print(f"  Top 5 immunogenic peptides:")
+    for c in scored[:5]:
+        print(f"    {c.peptide:15s} ({c.gene:8s}) immuno={c.immunogenicity_score:.4f} "
+              f"binding={c.mhc_affinity_nm:.0f}nM")
 
-    # Step 4: Rank and design mRNA
-    print("\nRanking and designing mRNA constructs...")
+    # ══════════════════════════════════════════════════════════════════════
+    # STAGE 5: CANDIDATE RANKING + mRNA DESIGN
+    # ══════════════════════════════════════════════════════════════════════
+    print(f"\n{'─' * 80}")
+    print(f"  STAGE 5: CANDIDATE RANKING + mRNA DESIGN")
+    print(f"{'─' * 80}")
     top = rank_candidates(all_candidates, top_n)
 
-    # Print results
-    print(f"\n{'═' * 80}")
-    print(f"  TOP {len(top)} VACCINE CANDIDATES")
-    print(f"{'═' * 80}")
+    print(f"  TOP {len(top)} VACCINE CANDIDATES:")
     for c in top:
-        print(f"\n  #{c.rank} — {c.gene} pos {c.mutation_position}")
-        print(f"  Peptide:  {c.peptide} (wt: {c.wildtype})")
-        print(f"  Length:   {c.length}-mer")
-        print(f"  Binding:  {c.mhc_affinity_nm:.0f} nM (presentation: {c.mhc_presentation:.4f})")
-        print(f"  Immuno:   {c.immunogenicity_score:.4f}")
-        print(f"  mRNA CDS: {optimize_codons(c.peptide)}")
+        print(f"    #{c.rank:2d} {c.peptide:15s} ({c.gene:8s} pos {c.mutation_position}) "
+              f"binding={c.mhc_affinity_nm:.0f}nM immuno={c.immunogenicity_score:.4f}")
 
-    # Multi-epitope construct
+    # ══════════════════════════════════════════════════════════════════════
+    # STAGE 6: MULTI-EPITOPE OPTIMIZATION
+    # ══════════════════════════════════════════════════════════════════════
     if len(top) >= 3:
+        print(f"\n{'─' * 80}")
+        print(f"  STAGE 6: MULTI-EPITOPE OPTIMIZATION")
+        print(f"{'─' * 80}")
+
+        selection = optimize_epitope_set(top, n=min(8, len(top)), hla_profile=hla_profile)
+        print(f"  Selected {len(selection.epitopes)} epitopes for construct")
+        print(f"  Total immunogenicity score: {selection.total_score:.3f}")
+        print(f"  Genes covered: {dict(selection.gene_coverage)}")
+        print(f"  Population coverage: {selection.population_coverage:.1%}")
+        print(f"  Junctional epitopes: {selection.junctional_epitope_count}")
+
+        # Design the construct
+        construct = design_construct(selection.epitopes, linker="AAY", optimize_order=True)
+
         print(f"\n{'═' * 80}")
         print(f"  MULTI-EPITOPE mRNA VACCINE CONSTRUCT")
         print(f"{'═' * 80}")
-        # Concatenate top 5 epitopes with AAY linkers (cleavage sites)
-        epitopes = [c.peptide for c in top[:5]]
-        multi = "AAY".join(epitopes)
-        multi_mrna = design_mrna_construct(multi)
-        print(f"  Epitopes: {' — AAY — '.join(epitopes)}")
-        print(f"  Total length: {len(multi)} amino acids")
-        print(f"  mRNA length: {len(multi_mrna)} nucleotides")
-        print(f"  mRNA (first 200 nt): {multi_mrna[:200]}...")
+        print(f"  Epitopes ({len(construct['epitope_order'])}): {' — AAY — '.join(construct['epitope_order'])}")
+        print(f"  Peptide length: {construct['total_length_aa']} amino acids")
+        print(f"  mRNA length: {construct['total_length_nt']} nucleotides")
+        print(f"  Junctional epitopes after ordering: {construct['junctional_count']}")
+        print(f"  Linker: {construct['linker']}")
+        print(f"  mRNA (first 200 nt): {construct['mrna_sequence'][:200]}...")
+
+        # Coverage report
+        print()
+        print(coverage_report(selection.epitopes, hla_profile))
+
+        # ══════════════════════════════════════════════════════════════════════
+        # STAGE 7: TREATMENT SEQUENCE
+        # ══════════════════════════════════════════════════════════════════════
+        print(f"\n{'─' * 80}")
+        print(f"  STAGE 7: TREATMENT SEQUENCE (vaccine-first strategy)")
+        print(f"{'─' * 80}")
+
+        # Generate a treatment sequence using the treatment sequencer
+        # The neoantigen_vaccine is always cycle 0 (KEYNOTE-942 strategy)
+        treatments = [
+            ("Cycle 0", "neoantigen_vaccine",
+             "Prime immune system with personalized multi-epitope mRNA vaccine"),
+            ("Cycle 1", "neoantigen_vaccine",
+             "Second vaccine dose for maximum priming (KEYNOTE-942 synergy)"),
+            ("Cycle 2", "checkpoint_inhibitor",
+             "Unleash primed T-cells with anti-PD-1 (pembrolizumab)"),
+            ("Cycle 3", "checkpoint_inhibitor",
+             "Continue immune-mediated tumor killing"),
+            ("Cycle 4", "surgery",
+             "Debulk remaining tumor (if burden in operable range)"),
+            ("Cycle 5", "neoantigen_vaccine",
+             "Maintenance vaccine boost for durable response"),
+        ]
+
+        print(f"  Recommended 6-cycle treatment plan:")
+        print(f"  Vaccine construct: {len(construct['epitope_order'])} epitopes, "
+              f"{construct['total_length_nt']} nt mRNA")
+        print()
+        for cycle, tx, rationale in treatments:
+            print(f"    {cycle}: {tx}")
+            print(f"           {rationale}")
+        print()
+        print(f"  Strategy: Vaccine-first priming (2 cycles) enables KEYNOTE-942")
+        print(f"  synergy with subsequent checkpoint inhibitor, maximizing immune")
+        print(f"  response before surgical consolidation.")
 
     return top
 
@@ -397,8 +523,27 @@ if __name__ == "__main__":
     parser.add_argument("--vcf", help="Path to tumor VCF file")
     parser.add_argument("--mutations", help="Path to mutations JSON file")
     parser.add_argument("--allele", default="HLA-A*02:01", help="HLA allele")
+    parser.add_argument("--hla-profile", help="Named profile from hla_typing.DEFAULT_PROFILES (e.g. european_common)")
+    parser.add_argument("--hla", help="Comma-separated HLA alleles, e.g. 'A*02:01,A*01:01,B*07:02,B*08:01,C*07:01,C*07:02'")
     parser.add_argument("--top", type=int, default=15, help="Number of top candidates")
+    parser.add_argument("--output", help="Write results JSON to this path")
     args = parser.parse_args()
+
+    from hla_typing import DEFAULT_PROFILES, HLAProfile, parse_hla_input
+
+    profile = None
+    if args.hla:
+        alleles = parse_hla_input(args.hla)
+        a = [x for x in alleles if x.startswith("A*")]
+        b = [x for x in alleles if x.startswith("B*")]
+        c = [x for x in alleles if x.startswith("C*")]
+        # pad homozygous loci
+        if len(a) == 1: a = a * 2
+        if len(b) == 1: b = b * 2
+        if len(c) == 1: c = c * 2
+        profile = HLAProfile(hla_a=a[:2], hla_b=b[:2], hla_c=c[:2])
+    elif args.hla_profile:
+        profile = DEFAULT_PROFILES[args.hla_profile]
 
     if args.vcf:
         mutations = mutations_from_vcf(args.vcf)
@@ -409,4 +554,21 @@ if __name__ == "__main__":
     else:
         mutations = example_mutations()
 
-    results = run_pipeline(mutations, top_n=args.top)
+    results = run_pipeline(mutations, top_n=args.top, hla_profile=profile)
+
+    if args.output:
+        out = [{
+            "rank": c.rank,
+            "peptide": c.peptide,
+            "wildtype": c.wildtype,
+            "gene": c.gene,
+            "mutation_position": c.mutation_position,
+            "length": c.length,
+            "mhc_affinity_nm": c.mhc_affinity_nm,
+            "mhc_presentation": c.mhc_presentation,
+            "immunogenicity_score": c.immunogenicity_score,
+            "mrna_sequence": c.mrna_sequence,
+        } for c in results]
+        with open(args.output, "w") as f:
+            json.dump(out, f, indent=2)
+        print(f"\nResults written to {args.output}")

@@ -1,6 +1,10 @@
 .protein_cache/
 __pycache__/
 *.pyc
+
+# Runtime job artifacts (per-patient outputs from the microservice)
+data/jobs/
+
 # Data files tracked individually (large binaries excluded)
 data/*.xlsx
 data/Neopep_data_org.txt
