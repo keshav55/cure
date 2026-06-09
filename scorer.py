@@ -267,7 +267,10 @@ def _mhcnuggets_binding(peptide: str, hla_allele: str) -> float:
         # Convert allele format: HLA-A*02:01 -> HLA-A02:01 (MHCnuggets format)
         nuggets_allele = hla_allele.replace('*', '')
 
-        input_file = tempfile.mktemp(suffix='.txt')
+        # mkstemp atomically creates the file with 0600 perms; mktemp only
+        # returns a name and leaves a TOCTOU race between name and open (CWE-377).
+        fd, input_file = tempfile.mkstemp(suffix='.txt')
+        os.close(fd)
         output_file = input_file + '.output'
 
         with open(input_file, 'w') as f:
