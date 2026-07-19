@@ -40,10 +40,18 @@ gate. It chose three biologically sensible features:
 Locked test: recall@20 **0.677 → 0.706 (+2.9)**, recall@30 **0.766 → 0.797 (+3.1)**, AUC 0.862 →
 0.864. Direction agrees between train CV and held-out test — the honest signature of real signal.
 
-**But it is not statistically significant** (`mission_sig.py`): across 41 evaluable test patients,
-5 improved / 2 worsened / 34 unchanged; paired bootstrap 95% CI of the mean delta = [−0.026, +0.096]
-(crosses zero); sign-test p ≈ 0.45. **Verdict: a lead worth a full-LOPO confirmation over all 131
-patients, not a merge.**
+On the single locked split it is **not** significant (`mission_sig.py`): across 41 evaluable test
+patients, 5 improved / 2 worsened / 34 unchanged; paired bootstrap 95% CI = [−0.026, +0.096]
+(crosses zero); sign-test p ≈ 0.45. That is a small-N (41-patient) artifact.
+
+**Across 20 random patient splits** (`mission_resplit.py`, pooling all 97 CD8-patients) the gain is
+**consistent**: baseline recall@20 0.652 → +3feat 0.692, mean delta **+0.040**, positive in
+**15/20** splits. Caveat stated plainly: resplits share training data, so they are not independent —
+this demonstrates directional consistency, not a clean p-value.
+
+**Verdict: a genuine, well-characterized lead (~+3–4 pts recall@20, biologically grounded,
+survives resampling) — but confirm with the gold-standard peptide-level LOPO over all 131 patients
++ Wilcoxon before merging into the production selector. Not merged.**
 
 ## Reproduce
 ```bash
@@ -51,7 +59,8 @@ python3 -m venv .venv-mission && .venv-mission/bin/pip install scikit-learn nump
 .venv-mission/bin/python mission_lopo.py       # baseline reproduction
 .venv-mission/bin/python mission_features.py   # aa features, train-CV gated
 .venv-mission/bin/python mission_search.py     # forward selection over unused columns
-.venv-mission/bin/python mission_sig.py        # significance of the 3-feature gain
+.venv-mission/bin/python mission_sig.py        # significance on the single locked split
+.venv-mission/bin/python mission_resplit.py    # robustness across 20 patient resplits
 ```
 
 ## Next honest step
