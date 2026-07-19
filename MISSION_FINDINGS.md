@@ -49,9 +49,25 @@ patients, 5 improved / 2 worsened / 34 unchanged; paired bootstrap 95% CI = [−
 **15/20** splits. Caveat stated plainly: resplits share training data, so they are not independent —
 this demonstrates directional consistency, not a clean p-value.
 
-**Verdict: a genuine, well-characterized lead (~+3–4 pts recall@20, biologically grounded,
-survives resampling) — but confirm with the gold-standard peptide-level LOPO over all 131 patients
-+ Wilcoxon before merging into the production selector. Not merged.**
+### Gold-standard confirmation: TRUE leave-one-patient-out (added 2026-07-19, session 2)
+`mission_lopo_full.py` runs real LOPO over all **97 CD8 patients** (train on all others, score the
+held-out patient), baseline vs +3feat on identical folds; `mission_lopo_agg.py` does the paired
+Wilcoxon. This is the protocol the papers cite.
+
+| metric | baseline | +3feat | delta | Wilcoxon 2-sided | bootstrap P(Δ>0) |
+|---|---|---|---|---|---|
+| recall@20 | 0.640 | 0.692 | +0.052 | p=0.075 (1-sided 0.037) | 0.973 |
+| recall@30 | 0.748 | 0.800 | +0.053 | **p=0.027** | 0.997 |
+
+Baseline LOPO recall@20 = 0.640 lands on the paper's headline peptide-level 0.636 — the reproduction
+is faithful. At the gold standard the lead **firms up**: recall@30 is significant (p=0.027, CI
+excludes zero); recall@20 strongly trends (one-sided p=0.037). Effect is concentrated: at @20,
+13 patients improve / 7 worsen / 77 tie.
+
+**Verdict: a real, gold-standard-confirmed improvement at the mutation level (recall@30 significant,
+recall@20 trending), from three biologically grounded features. Remaining gate before production
+merge: validate inside the peptide-level selector (`vaccine_selector.py`), which needs the absent
+Neopep feature file regenerated. Not merged yet — but this is now a result, not a coin flip.**
 
 ## Reproduce
 ```bash

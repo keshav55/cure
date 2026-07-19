@@ -15,3 +15,5 @@ data/neoranking_neopeptides.zip
 data/neoranking_neopeptides_raw.zip
 
 .venv-mission/
+
+.mission_lopo_out/
