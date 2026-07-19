@@ -10,6 +10,12 @@ improves mutation-level ranking at true leave-one-patient-out over all 97 CD8 pa
 re-validate in the peptide-level selector once the missing binding table is regenerated.** Evidence
 and caveats below.
 
+**Robustness (the clincher):** on a rich 17-feature *production-analogous* baseline (the
+`vaccine_selector.FEATURES` that exist in the mutation data — including TPM, GTEx, TCGA, stability,
+DAI, PRIME, self-similarity, CCF), adding `rnaseq_alt_support` still helps significantly at LOPO:
+recall@20 0.572→0.633 (p=0.042), recall@30 0.648→0.713 (p=0.025) (`mission_richbase.py`, LR proxy).
+The signal is **independent and non-redundant** — the production expression features don't capture it.
+
 ---
 
 
