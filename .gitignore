@@ -13,3 +13,5 @@ data/Mutation_data_org.txt
 data/neoranking_mutations.zip
 data/neoranking_neopeptides.zip
 data/neoranking_neopeptides_raw.zip
+
+.venv-mission/
