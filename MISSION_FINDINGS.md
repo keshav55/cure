@@ -1,5 +1,18 @@
 # Mission findings — reproducibility + honest feature search (2026-07-19)
 
+## TL;DR — actionable recommendation
+The production selector (`vaccine_selector.py`, 18 features) leans hard on **gene-level** expression
+(`rnaseq_TPM` twice, plus GTEx + TCGA) but is **missing `rnaseq_alt_support`** — the RNA-seq read
+count supporting the *mutant* allele (allele-specific proof the neoantigen is transcribed). Adding it
+improves mutation-level ranking at true leave-one-patient-out over all 97 CD8 patients: recall@20
+0.640→0.677 on this feature alone; with two ensemble-only companions recall@30 0.748→0.800
+(Wilcoxon p=0.027). **Recommendation: add `'rnaseq_alt_support'` to `vaccine_selector.FEATURES` and
+re-validate in the peptide-level selector once the missing binding table is regenerated.** Evidence
+and caveats below.
+
+---
+
+
 Ran a bounded 2-hour session against the cure pipeline with one hard rule: **never regress the
 SOTA.** Everything below runs in an isolated venv, is benchmark-gated, and touches neither
 `scorer.py` nor `vaccine_selector.py`.
