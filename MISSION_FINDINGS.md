@@ -64,10 +64,40 @@ is faithful. At the gold standard the lead **firms up**: recall@30 is significan
 excludes zero); recall@20 strongly trends (one-sided p=0.037). Effect is concentrated: at @20,
 13 patients improve / 7 worsen / 77 tie.
 
-**Verdict: a real, gold-standard-confirmed improvement at the mutation level (recall@30 significant,
-recall@20 trending), from three biologically grounded features. Remaining gate before production
-merge: validate inside the peptide-level selector (`vaccine_selector.py`), which needs the absent
-Neopep feature file regenerated. Not merged yet — but this is now a result, not a coin flip.**
+### Feature attribution — which of the three carries it (added session 2)
+Ablation via `mission_ablation_lr.py` (fast LogisticRegression LOPO proxy) and full-ensemble
+single-feature LOPO:
+
+| model | rnaseq_alt_support alone | nb / stab alone | all three |
+|---|---|---|---|
+| LR proxy, recall@20 Δ | +0.090 (p=0.007) | ~0 (ns) | +0.082 |
+| full ensemble, recall@20 Δ | +0.037 (p=0.083) | — | +0.052 (p=0.075) |
+| full ensemble, recall@30 Δ | +0.014 (**p=0.48, ns**) | — | +0.053 (**p=0.027**) |
+
+- **`rnaseq_alt_support` is the robust core** — helps under both a linear model and the tree
+  ensemble, and drives most of recall@20. Biologically it is allele-specific: RNA-seq read support
+  for the *mutant* allele, i.e. proof the neoantigen is actually transcribed. The baseline only had
+  gene-level TPM; allele-specific mutant expression is strictly more informative.
+- **`nb_same_mutation_Intogen` + `mut_Rank_Stab_1` are model-dependent.** They add nothing linearly,
+  but inside the tree ensemble they combine nonlinearly to lift recall@30 from non-significant
+  (rnaseq alone, p=0.48) to significant (all three, p=0.027). Weaker, interaction-only evidence.
+
+**Verdict: a real, gold-standard-confirmed mutation-level improvement. The robust, model-independent
+win is a single feature — allele-specific mutant RNA read support (`rnaseq_alt_support`). Adding
+mutation recurrence + 2nd-allele stability pushes recall@30 to significance inside the ensemble but
+is interaction-only. Remaining gate before production merge: validate inside the peptide-level
+selector (`vaccine_selector.py`), which needs the absent Neopep feature file (patient HLA typing +
+binding table — see below). Not merged yet — but this is a result, not a coin flip.**
+
+## 5. Peptide-level reproduction is blocked on patient HLA — precisely
+MHCflurry 2.2.1 installs and loads (14,883 alleles, `.venv-mhc`), so the open-source binding path
+works. But the shipped `Mutation_data_org.txt` has **no per-patient HLA alleles** — that mapping
+lived in the missing `Neopep_data_org.txt` (its per-peptide allele column). Since the repo's own
+finding #1 is "wrong alleles → 0.156 AUC, right alleles → 0.967," an unmatched-allele reproduction
+would be worthless. So gap #1 is specifically: **the patient→HLA-allele assignments + precomputed
+binding table are absent.** To close it, commit the patient HLA typings (6 alleles/patient) or a
+script that regenerates binding features from them via MHCflurry. Then the peptide-level LOPO and
+the production selector become reproducible, and the `rnaseq_alt_support` win can be tested there.
 
 ## Reproduce
 ```bash

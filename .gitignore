@@ -17,3 +17,6 @@ data/neoranking_neopeptides_raw.zip
 .venv-mission/
 
 .mission_lopo_out/
+.venv-mhc/
+.mission_ab2/
+.mission_ablation/
