@@ -16,6 +16,10 @@ data/neoranking_neopeptides_raw.zip
 
 .venv-mission/
 
+# Mission intermediate outputs (per-patient LOPO chunks, streamed logs)
+lopo_*.json
+*.out
+
 .mission_lopo_out/
 .venv-mhc/
 .mission_ab2/

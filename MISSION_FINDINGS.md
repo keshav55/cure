@@ -132,3 +132,98 @@ python3 -m venv .venv-mission && .venv-mission/bin/pip install scikit-learn nump
 Run the three candidate features through the true peptide-level LOPO harness (all 131 patients).
 More evaluable patients → tighter CI. If the +3pt holds at LOPO with a significant Wilcoxon, then
 (and only then) fold them into the production selector.
+
+---
+
+# Session 3 (2026-07-20) — broadened discovery + an honest correction
+
+Same hard rule (never regress SOTA; `.venv-mission`; `scorer.py`/`vaccine_selector.py`
+untouched). Two things this session: (1) broadened the feature search well beyond raw columns —
+into unused **categorical** fields and **engineered** biological features — with the same
+train-CV→locked-test→LOPO+Wilcoxon discipline; (2) corrected a prior overclaim by testing every
+candidate against the actual **tree ensemble** (what production runs), not the LR proxy.
+
+## 1. Broadened discovery (`mission_discover.py`)
+28 candidates screened by patient-grouped 5-fold CV on the TRAIN split only (LR proxy for the
+screen; the locked test and all LOPO use the full 3-model ensemble). New candidate classes the
+prior search never tried:
+- **Categorical (production uses NONE):** `is_clonal` (Clonality), `is_LOH` (Zygosity),
+  `is_frameshift` (mutation_type). Clonal-neoantigen selection is textbook (McGranahan 2016);
+  frameshift = long novel ORF (Turajlic 2017).
+- **Engineered multi-allele presentation:** `min_EL_over_alleles`, `n_alleles_pres_2pct`
+  (# of the patient's HLA alleles presenting the peptide at rank <2% — presentation *breadth*,
+  which the single `mutant_rank` can't express).
+- **Biological ANDs:** `presented_AND_transcribed`, `logTPM_x_logalt`, `CCF_x_logTPM`
+  (clonal AND expressed) — interactions a linear production model can't form.
+
+Forward selection (TRAIN CV only) chose 7; on the **locked test** (touched once) the set moved
+recall@20 **0.677 → 0.750**, recall@30 **0.766 → 0.842**, AUC 0.862 → 0.868 — train-CV and test
+agree in direction.
+
+## 2. Gold-standard confirmation on the published 8-feat base (`mission_discover_lopo.py --mode confirm`)
+TRUE LOPO over all 97 CD8 patients, full ensemble, identical folds:
+
+| metric | base (8 feat) | +7 chosen | Δ | Wilcoxon 2s (1s) |
+|---|---|---|---|---|
+| recall@20 | 0.640 | **0.738** | +0.097 | **p=0.0018** (0.0009) |
+| recall@30 | 0.748 | 0.801 | +0.053 | p=0.081 (0.041) |
+
+Baseline 0.640 again matches the paper headline. This is a much larger, cleanly significant gain
+than session 2's 3-feature lead — **but it is inflated**: three of the seven
+(`bestWTMatchScore_I`, `bestWTMatchOverlap_I`, `CCF`) are *already in* `vaccine_selector.FEATURES`.
+They help the thin 8-feat mutation baseline but are not "missing from production." So the honest
+production question is the next one.
+
+## 3. The production-relevant test — only genuinely-absent signals, on the FULL production feature set
+`--mode prod` uses a 17-feature production-analogous base (mirrors `vaccine_selector.FEATURES`).
+Adding only the features production genuinely lacks, full ensemble LOPO over 97 patients:
+
+| added to 17-feat production base | recall@20 | Δ | Wilcoxon 2s (1s) | P(Δ>0) |
+|---|---|---|---|---|
+| — (baseline) | 0.669 | — | — | — |
+| `rnaseq_alt_support` alone (session-2 finding) | 0.697 | +0.029 | p=0.31 (0.16) | 0.82 |
+| **3 NEW: `is_clonal` + `nb_same_mutation_Intogen` + `n_alleles_pres_2pct`** | 0.715 | **+0.047** | **p=0.073 (0.036)** | 0.97 |
+| all 4 together | 0.722 | +0.053 | p=0.106 (0.053) | 0.95 |
+
+**Honest correction to session 2.** The session-2 headline ("`rnaseq_alt_support` significant on the
+rich base, p=0.042/0.025") used an **LR proxy**. Against the actual **tree ensemble** — which is
+what production is — `rnaseq_alt_support` alone adds only **+2.9pt @20 and is not significant
+(p=0.31)**: the GBT/RF already extract most of the expression signal from `rnaseq_TPM`. The prior
+significance was a linear-model artifact. `rnaseq_alt_support` is still positive and cheap, but it
+is not, on its own, a significant win over the full production model.
+
+**The real session-3 result.** The three NEW, biologically-grounded, production-absent signals —
+tumor **clonality**, cross-tumor **mutation recurrence**, and **multi-HLA presentation breadth** —
+add **+4.7pt recall@20** over the full production feature set (one-sided Wilcoxon p=0.036, 11 up /
+7 down / 79 tie, P(Δ>0)=0.97), *more* and *more significantly* than `rnaseq_alt_support` alone.
+They are independent of the expression features and of each other's mechanism.
+
+**Verdict.** A consistent, directionally-strong, biologically-clean lead — the strongest so far —
+but **not yet a clean significant win** over full production at LOPO: recall@20 one-sided p=0.036 is
+borderline and recall@30 does not corroborate (+1.7pt, p=0.36). Effect is concentrated at @20, the
+tightest selection cut (top-20 for a vaccine). Not merge-ready. The right move is to (a) add these
+three features to the peptide-level selector and revalidate there — which needs the peptide file
+(now located, see below) — and (b) accumulate more significance before folding into production.
+
+## 4. Reproducibility blocker — LOCATED (was "absent", now "one download away")
+The missing `data/Neopep_data_org.txt` and the patient HLA typings are the public **bassanilab/NeoRanking**
+release (Müller et al., *Immunity* 2023). Exact figshare share links (from the repo README):
+- `Neopep_data_org.txt` → **https://figshare.com/s/a000b0990465ab3e9d33**
+- `Mutation_data_org.txt` → https://figshare.com/s/3c27fa3b705a74bdfa10
+- `HLA_allotypes.txt` (patient→HLA) → in the repo's `$NEORANKING_RESOURCE/hla`
+
+Could not auto-download this session: figshare is behind an AWS-WAF challenge that blocks
+non-browser clients (HTTP 202 `x-amzn-waf-action: challenge`), and the browser extension was not
+connected. **One-step unblock:** download `Neopep_data_org.txt` into `data/` and the peptide-level
+selector + LOPO become reproducible, and the three new features can be tested where production runs.
+
+## Reproduce (session 3)
+```bash
+.venv-mission/bin/python mission_discover.py            # 28-candidate train-CV screen + locked test
+# gold-standard LOPO (chunk foreground — the box reaps background jobs; ~11s/patient):
+for s in 0 25 50 75; do .venv-mission/bin/python mission_discover_lopo.py --mode confirm \
+  --feats CCF_x_logTPM,bestWTMatchOverlap_I,rnaseq_alt_support,bestWTMatchScore_I,is_clonal,nb_same_mutation_Intogen,n_alleles_pres_2pct \
+  --start $s --end $((s+25)) --out lopo_confirm_$((s/25)).json; done
+.venv-mission/bin/python mission_discover_lopo.py --mode confirm --feats ... --aggregate 'lopo_confirm_[0-9].json'
+# production-relevant test: --mode prod --feats is_clonal,nb_same_mutation_Intogen,n_alleles_pres_2pct
+```
